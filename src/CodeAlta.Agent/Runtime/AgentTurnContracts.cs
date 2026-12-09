@@ -213,6 +213,17 @@ public interface IAgentProviderToolHost
     /// <param name="toolCall">The tool call the executor returned.</param>
     /// <returns>The task, or <see langword="null" /> for a call that runs when the calls before it ended.</returns>
     Task? WhenToolStarts(string sessionId, AgentMessagePart.ToolCall toolCall);
+
+    /// <summary>
+    /// Returns the arguments a tool call of a response of this executor runs with, when the provider gave them apart from
+    /// the call it returned: a harness that tells its call of a tool of CodeAlta without its input gives it in its call to
+    /// the MCP server of the session. The session records the call with them. It is asked when the call starts, and once
+    /// it ended.
+    /// </summary>
+    /// <param name="sessionId">The session of the call.</param>
+    /// <param name="toolCall">The tool call the executor returned.</param>
+    /// <returns>The arguments, or <see langword="null" /> when they are not known apart from the call.</returns>
+    JsonElement? GetToolArguments(string sessionId, AgentMessagePart.ToolCall toolCall) => null;
 }
 
 /// <summary>

@@ -368,6 +368,54 @@ public sealed class AgentSessionProviderToolHostTests
         Assert.IsTrue(usage.CurrentTokens is >= 44_000 and < 50_000, $"Expected the count of the provider, got {usage.CurrentTokens}.");
     }
 
+    // Junie tells its call of a tool of CodeAlta without its input, and gives it in its call to the MCP server of the
+    // session: `alta session tool` showed "arguments":"{}" for a call that ran `alta search`.
+    [TestMethod]
+    public async Task ToolCall_IsRecordedWithTheArgumentsTheProviderRunsItWith()
+    {
+        using var directory = TestTempDirectory.Create();
+        var run = JsonSerializer.SerializeToElement(new { args = new[] { "search", "CodeAlta tools" } });
+        var provider = new ToolHostProvider
+        {
+            Responses = [Call("call-1", "alta", new { }), new AgentMessagePart.Text("done")],
+            Arguments = call => call.CallId == "call-1" ? run : null,
+        };
+        JsonElement? ranWith = null;
+        var events = new List<AgentEvent>();
+        await using var session = await provider.CreateSessionAsync(new AgentSessionCreateOptions
+        {
+            ProviderKey = "tool-host-fixture",
+            WorkingDirectory = directory.Path,
+            Tools =
+            [
+                new AgentToolDefinition(
+                    new AgentToolSpec("alta", "A tool of the session.", JsonSerializer.SerializeToElement(new { type = "object" })),
+                    (invocation, _) =>
+                    {
+                        ranWith = invocation.Arguments;
+                        return Task.FromResult(new AgentToolResult(true, [new AgentToolResultItem.Text("found")]));
+                    }),
+            ],
+            OnPermissionRequest = static (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)),
+        });
+        session.Subscribe(events.Add);
+
+        await session.SendAsync(new AgentSendOptions { Input = AgentInput.Text("go"), EnableUserInputTool = false });
+
+        Assert.IsTrue(JsonElement.DeepEquals(run, ranWith!.Value));
+        foreach (var phase in new[] { AgentActivityPhase.Started, AgentActivityPhase.Completed })
+        {
+            var activity = events.OfType<AgentActivityEvent>().Single(e => e.ActivityId == "call-1" && e.Phase == phase);
+            Assert.IsTrue(JsonElement.DeepEquals(run, activity.Details!.Value.GetProperty("arguments")), $"The {phase} event records the arguments run.");
+        }
+
+        // The model is sent the call with them, and a resumed session reads them again.
+        static JsonElement ArgumentsOf(IEnumerable<AgentConversationMessage> conversation)
+            => conversation.SelectMany(static message => message.Parts).OfType<AgentMessagePart.ToolCall>().Single(static call => call.CallId == "call-1").Arguments;
+        Assert.IsTrue(JsonElement.DeepEquals(run, ArgumentsOf(provider.LastRequest!.Conversation)));
+        Assert.IsTrue(JsonElement.DeepEquals(run, ArgumentsOf(AgentSession.ReadConversation(await session.GetHistoryAsync()))));
+    }
+
     private static AgentMessagePart Call(string id, string name, object arguments)
         => new AgentMessagePart.ToolCall(id, name, JsonSerializer.SerializeToElement(arguments));
 
@@ -415,6 +463,8 @@ public sealed class AgentSessionProviderToolHostTests
         public Func<AgentMessagePart.ToolCall, CancellationToken, Task<AgentToolResult>>? OnProviderToolWithToken { get; set; }
         // When the provider starts a call; nothing is said of a call when it is not set.
         public Func<AgentMessagePart.ToolCall, Task?>? Started { get; init; }
+        // The arguments the provider runs a call with, when it gives them apart from the call.
+        public Func<AgentMessagePart.ToolCall, JsonElement?>? Arguments { get; init; }
         public AgentTurnRequest? LastRequest { get; private set; }
         public Func<AgentTurnRequest, AgentSessionUsage?>? Usage { get; init; }
         public AgentCompactionOutcome? Compaction { get; init; }
@@ -468,6 +518,8 @@ public sealed class AgentSessionProviderToolHostTests
         }
 
         public Task? WhenToolStarts(string sessionId, AgentMessagePart.ToolCall toolCall) => Started?.Invoke(toolCall);
+
+        public JsonElement? GetToolArguments(string sessionId, AgentMessagePart.ToolCall toolCall) => Arguments?.Invoke(toolCall);
 
         public Task<AgentCompactionOutcome> CompactAsync(AgentTurnRequest request, CancellationToken cancellationToken)
         {

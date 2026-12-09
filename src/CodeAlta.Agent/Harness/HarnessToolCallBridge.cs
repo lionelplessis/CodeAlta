@@ -282,6 +282,15 @@ public sealed class HarnessToolCallBridge
     /// <param name="callId">The identifier of the call.</param>
     public Task? WhenStarted(string callId) => Find(callId)?.Started.Task;
 
+    /// <summary>
+    /// Returns the arguments of the MCP call matched to a call, the ones it runs with, or <see langword="null" /> while
+    /// none is matched: see <see cref="IAgentProviderToolHost.GetToolArguments" />. They are known when the call starts
+    /// because of its MCP call.
+    /// </summary>
+    /// <param name="callId">The identifier of the call.</param>
+    public JsonElement? ArgumentsOf(string callId)
+        => Find(callId)?.McpCall.Task is { IsCompletedSuccessfully: true } matched ? matched.Result.Call.Arguments : null;
+
     // The call an MCP call is of, now marked as matched, or null; and what completes at the next registration.
     private (HarnessToolCall? Owner, Task Registered) Match(HarnessMcpToolCall call)
     {
@@ -351,8 +360,9 @@ public sealed class HarnessToolCallBridge
         if (owner is not null)
         {
             var pending = new HarnessPendingMcpCall(call);
-            owner.Started.TrySetResult();
+            // Matched before it starts: the session records the call it starts with these arguments (ArgumentsOf).
             owner.McpCall.TrySetResult(pending);
+            owner.Started.TrySetResult();
             return await pending.Response.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
 
@@ -472,7 +482,7 @@ public sealed class HarnessToolCallBridge
             try
             {
                 // The arguments of the MCP call are the ones the harness gets the result of. The call it told may hold
-                // other ones, or none: Junie gives no input in its tool call, which the session then records as {}.
+                // other ones, or none: Junie gives no input in its tool call. The session records them (ArgumentsOf).
                 result = await registered.Handler(invocation with { Arguments = pending.Call.Arguments }, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)

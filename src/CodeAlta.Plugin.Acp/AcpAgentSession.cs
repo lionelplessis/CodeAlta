@@ -115,6 +115,8 @@ internal sealed partial class AcpAgentSession : IAsyncDisposable
 
     public Task? WhenToolStarts(AgentMessagePart.ToolCall toolCall) => _bridge.WhenStarted(toolCall.CallId);
 
+    public JsonElement? GetToolArguments(AgentMessagePart.ToolCall toolCall) => _bridge.ArgumentsOf(toolCall.CallId);
+
     /// <summary>
     /// Returns the next assistant message of the agent for the session: it starts or resumes the agent when needed,
     /// sends the user messages it has not seen yet in a prompt, and reads until a message is complete.

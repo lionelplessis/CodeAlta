@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Text.Json;
 using CodeAlta.Agent;
 using CodeAlta.Agent.Runtime;
 
@@ -99,6 +100,12 @@ internal sealed class AcpTurnExecutor :
     {
         ArgumentNullException.ThrowIfNull(toolCall);
         return _sessions.TryGetValue(sessionId, out var session) ? session.WhenToolStarts(toolCall) : null;
+    }
+
+    public JsonElement? GetToolArguments(string sessionId, AgentMessagePart.ToolCall toolCall)
+    {
+        ArgumentNullException.ThrowIfNull(toolCall);
+        return _sessions.TryGetValue(sessionId, out var session) ? session.GetToolArguments(toolCall) : null;
     }
 
     public Task<AgentCompactionOutcome> CompactAsync(AgentTurnRequest request, CancellationToken cancellationToken)

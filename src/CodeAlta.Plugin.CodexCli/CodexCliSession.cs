@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Threading.Channels;
 using CodeAlta.Agent;
 using CodeAlta.Agent.Harness;
@@ -112,6 +113,8 @@ internal sealed partial class CodexCliSession : IAsyncDisposable
         => _bridge.Resolve(toolCall, registered, $"A tool run by {_options.ProviderName}.", InterruptAsync);
 
     public Task? WhenToolStarts(AgentMessagePart.ToolCall toolCall) => _bridge.WhenStarted(toolCall.CallId);
+
+    public JsonElement? GetToolArguments(AgentMessagePart.ToolCall toolCall) => _bridge.ArgumentsOf(toolCall.CallId);
 
     /// <summary>
     /// Returns the next assistant message of Codex for the session: it starts or resumes the app-server and its thread

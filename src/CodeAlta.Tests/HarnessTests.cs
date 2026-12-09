@@ -136,6 +136,24 @@ public sealed class HarnessTests
 
         Assert.AreEqual("""{"args":["session","list"]}""", ((AgentToolResultItem.Text)harnessCall.Items[0]).Value);
         Assert.AreSame(harnessCall, await sessionRun);
+        // The session records the call with them.
+        Assert.AreEqual("""{"args":["session","list"]}""", bridge.ArgumentsOf("call-1")!.Value.GetRawText());
+    }
+
+    [TestMethod]
+    public async Task ToolCallBridge_GivesTheArgumentsOfItsMcpCall_WhenACallStarts()
+    {
+        var bridge = new HarnessToolCallBridge();
+        var told = Parse("{}");
+        bridge.Register("call-1", "alta", told, isCodeAltaTool: true);
+        var definition = bridge.Resolve(new AgentMessagePart.ToolCall("call-1", "alta", told), CreateTool("alta", static (_, _) => new TaskCompletionSource<AgentToolResult>().Task), "x", static () => Task.CompletedTask)!;
+        _ = definition.Handler(new AgentToolInvocation(Provider, "s1", "call-1", "alta", told), CancellationToken.None);
+        Assert.IsNull(bridge.ArgumentsOf("call-1"), "No MCP call matched yet.");
+        var atStart = bridge.WhenStarted("call-1")!.ContinueWith(_ => bridge.ArgumentsOf("call-1")?.GetRawText(), TaskScheduler.Default);
+
+        _ = bridge.CallFromMcpAsync(new HarnessMcpToolCall("alta", Parse("""{"args":["search"]}"""), null), static _ => null, Provider, "s1", CancellationToken.None);
+
+        Assert.AreEqual("""{"args":["search"]}""", await atStart.WithinAsync(TestTime.Seconds(10)));
     }
 
     [TestMethod]

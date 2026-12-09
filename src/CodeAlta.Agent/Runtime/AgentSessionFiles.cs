@@ -305,6 +305,14 @@ public sealed record AgentSessionState
 /// <param name="References">The references of the tools, as <see cref="AgentRunTools.KeepLoaded"/> was given them.</param>
 internal sealed record AgentToolLoadRecord(IReadOnlyList<string> References);
 
+/// <summary>
+/// The payload of a <c>local.toolCallArguments</c> event: the arguments a tool call ran with, which its provider gave apart
+/// from the call of the assistant message (<see cref="IAgentProviderToolHost.GetToolArguments"/>).
+/// </summary>
+/// <param name="CallId">The identifier of the call.</param>
+/// <param name="Arguments">The arguments it ran with.</param>
+internal sealed record AgentToolCallArgumentsRecord(string CallId, JsonElement Arguments);
+
 /// <summary>How a session continues a conversation that a provider keeps on its side.</summary>
 public enum AgentProviderBranchKind
 {

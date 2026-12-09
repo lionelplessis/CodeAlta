@@ -28,6 +28,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
     private const string ToolMessageEventType = "local.toolMessage";
     private const string SkillActivationEventType = "local.skillActivation";
     private const string ToolLoadEventType = "local.toolLoad";
+    private const string ToolCallArgumentsEventType = "local.toolCallArguments";
     private const string ReadFileToolName = "read_file";
     private const string CompactionSnapshotEventType = "local.compactionSnapshot";
     private const string CompactionCheckpointEventType = "local.compactionCheckpoint";
@@ -873,7 +874,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             var modelInfo = await ResolveModelInfoAsync(isModelOverridden ? runModelId : null, options.ContextSizeOverride, linkedCts.Token).ConfigureAwait(false);
             var toolMap = AgentToolBridge.CreateDefinitionMap(allTools);
             var runTools = new AgentRunTools(toolMap.Keys, allTools.Where(static tool => tool.Spec.Deferred).Select(static tool => tool.Spec));
-            var toolRun = new ToolCallRun(runId, fileChangeTracker, instructionBundle, modelInfo, runTools) { Tools = toolMap, Intercept = InterceptedTool };
+            var toolRun = new ToolCallRun(runId, fileChangeTracker, instructionBundle, modelInfo, runTools) { Tools = toolMap, Intercept = InterceptedTool, ToolHost = providerToolHost };
             using var endToolRun = new ToolRunEnd(toolRun);
 
             while (true)
@@ -1030,6 +1031,9 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         /// <summary>Gets what gives a tool registered during the run the tool hooks of the session.</summary>
         public Func<AgentToolDefinition, AgentToolDefinition> Intercept { get; init; } = static tool => tool;
 
+        /// <summary>Gets the provider that runs the tool calls of the run itself, when it does.</summary>
+        public IAgentProviderToolHost? ToolHost { get; init; }
+
         /// <summary>Finds a tool of the run by its name, also one a call registered since the last model request.</summary>
         public AgentToolDefinition? Resolve(string toolName)
             => Tools.TryGetValue(AgentToolBridge.GetRegisteredToolName(toolName), out var tool) ? tool
@@ -1177,6 +1181,10 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             ? AgentActivityKind.Skill
             : AgentActivityKind.ToolCall;
 
+        // The provider may give the arguments of a call apart from the call (Junie tells its calls of the tools of CodeAlta
+        // without their input): the call is recorded with them, from its start when they are known by then.
+        var told = toolCall;
+        toolCall = WithArgumentsRun(run, toolCall);
         var started = new AgentActivityEvent(
             ProviderId,
             SessionId,
@@ -1276,6 +1284,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
 
         // A secret of the machine a tool wrote is masked before the model, the journal or the user see it.
         result = SecretMasker?.MaskResult(result) ?? result;
+        toolCall = WithArgumentsRun(run, toolCall);
 
         // The calls its script made are in the journal before the call itself ends there.
         await WriteNestedRecordsAsync().ConfigureAwait(false);
@@ -1398,7 +1407,21 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                     run.RunId);
             }
 
-            var events = new List<AgentEvent>(5) { rawToolEvent };
+            var events = new List<AgentEvent>(6);
+            if (!ReferenceEquals(toolCall, told))
+            {
+                // The conversation, and the one a resumed session reads again, hold the call with the arguments it ran with.
+                ReplaceToolCallArguments(_conversation, toolCall.CallId, toolCall.Arguments);
+                events.Add(new AgentRawEvent(
+                    ProviderId,
+                    SessionId,
+                    DateTimeOffset.UtcNow,
+                    ToolCallArgumentsEventType,
+                    JsonSerializer.SerializeToElement(new AgentToolCallArgumentsRecord(toolCall.CallId, toolCall.Arguments), AgentJsonSerializerContext.Default.AgentToolCallArgumentsRecord),
+                    run.RunId));
+            }
+
+            events.Add(rawToolEvent);
             if (rawSkillActivationEvent is not null) events.Add(rawSkillActivationEvent);
             if (rawToolLoadEvent is not null) events.Add(rawToolLoadEvent);
             events.Add(completed);
@@ -1412,6 +1435,36 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         finally
         {
             gate.Release();
+        }
+    }
+
+    // The call with the arguments its provider runs it with, when it gave others than those of the call.
+    private AgentMessagePart.ToolCall WithArgumentsRun(ToolCallRun run, AgentMessagePart.ToolCall toolCall)
+        => run.ToolHost?.GetToolArguments(SessionId, toolCall) is { } arguments && !JsonElement.DeepEquals(arguments, toolCall.Arguments)
+            ? toolCall with { Arguments = arguments.Clone() }
+            : toolCall;
+
+    // Gives the tool call of the conversation with an identifier the arguments it ran with.
+    private static void ReplaceToolCallArguments(List<AgentConversationMessage> conversation, string callId, JsonElement arguments)
+    {
+        for (var index = conversation.Count - 1; index >= 0; index--)
+        {
+            var message = conversation[index];
+            if (message.Role != AgentConversationRole.Assistant)
+            {
+                continue;
+            }
+
+            for (var partIndex = 0; partIndex < message.Parts.Count; partIndex++)
+            {
+                if (message.Parts[partIndex] is AgentMessagePart.ToolCall call && string.Equals(call.CallId, callId, StringComparison.Ordinal))
+                {
+                    var parts = message.Parts.ToArray();
+                    parts[partIndex] = call with { Arguments = arguments };
+                    conversation[index] = message with { Parts = parts };
+                    return;
+                }
+            }
         }
     }
 
@@ -5831,6 +5884,16 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                 if (message is not null)
                 {
                     conversation.Add(message);
+                }
+
+                continue;
+            }
+
+            if (rawEvent.BackendEventType == ToolCallArgumentsEventType)
+            {
+                if (rawEvent.Raw.Deserialize(AgentJsonSerializerContext.Default.AgentToolCallArgumentsRecord) is { } record)
+                {
+                    ReplaceToolCallArguments(conversation, record.CallId, record.Arguments);
                 }
 
                 continue;
